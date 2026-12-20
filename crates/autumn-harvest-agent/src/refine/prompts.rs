@@ -143,5 +143,36 @@ mod tests {
         let license = include_str!("../../third_party/harness2/LICENSE");
         assert!(license.contains("Apache License"));
         assert!(license.contains("Version 2.0, January 2004"));
+
+        // `ASSETS.json` pins the vendored files to their bytes.
+        let assets: serde_json::Value =
+            serde_json::from_str(include_str!("../../third_party/harness2/ASSETS.json"))
+                .expect("ASSETS.json parses");
+        assert_eq!(
+            assets["source_repo"],
+            "https://github.com/google-research/harness2"
+        );
+        assert_eq!(assets["source_commit"], COMMIT);
+        assert_eq!(assets["license"], "Apache-2.0");
+        let files = assets["files"].as_object().expect("files is an object");
+        assert_eq!(files.len(), 2, "ASSETS.json lists LICENSE and README.md");
+        for (name, bytes) in [
+            ("LICENSE", license.as_bytes()),
+            ("README.md", readme.as_bytes()),
+        ] {
+            let pinned = files[name].as_str().expect("the digest is a string");
+            assert_eq!(sha256_hex(bytes), pinned, "SHA-256 of {name}");
+        }
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest as _, Sha256};
+        use std::fmt::Write as _;
+        Sha256::digest(bytes)
+            .iter()
+            .fold(String::with_capacity(64), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            })
     }
 }
