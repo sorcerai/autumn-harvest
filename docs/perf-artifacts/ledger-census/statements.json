@@ -4364,7 +4364,7 @@
     ],
     "types": {}
    },
-   "SELECT task_id, activity_id, name, input_json, attempt, max_attempts, retry_policy_json, start_to_close_ms, scheduled_at, schedule_to_close_at, defaults_frozen, queue, heartbeat_details, last_error FROM harvest_tasks WHERE state = 'PENDING' AND exec_id = ?1 AND run_at <= ?2 ORDER BY seq LIMIT 1": {
+   "SELECT task_id, activity_id, name, input_json, attempt, max_attempts, retry_policy_json, start_to_close_ms, scheduled_at, schedule_to_close_at, defaults_frozen, queue, heartbeat_details, last_error, reclaims FROM harvest_tasks WHERE state = 'PENDING' AND exec_id = ?1 AND run_at <= ?2 ORDER BY seq LIMIT 1": {
     "backend": "sqlite",
     "literals": [
      {}
@@ -4542,7 +4542,7 @@
    }
   },
   "reclaim_orphaned_running": {
-   "UPDATE harvest_tasks SET state = 'PENDING' WHERE state = 'RUNNING'": {
+   "UPDATE harvest_tasks SET state = 'PENDING', reclaims = reclaims + 1 WHERE state = 'RUNNING'": {
     "backend": "sqlite",
     "literals": [
      {}
@@ -4551,7 +4551,14 @@
    }
   },
   "reclaim_running_for_execution": {
-   "UPDATE harvest_tasks SET state = 'PENDING' WHERE state = 'RUNNING' AND exec_id = ?1": {
+   "SELECT EXISTS (SELECT 1 FROM harvest_tasks WHERE exec_id = ?1 AND state = 'RUNNING')": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   },
+   "UPDATE harvest_tasks SET state = 'PENDING', reclaims = reclaims + 1 WHERE state = 'RUNNING' AND exec_id = ?1": {
     "backend": "sqlite",
     "literals": [
      {}
@@ -4984,9 +4991,34 @@
    }
   }
  },
+ "docs/ledger/autumn-harvest-sqlite/runtime/open.toml": {
+  "SqliteRuntime::prepare": {
+   "-- The deferred throttled starts. A bucket admits its rows in `deferred_at`\n-- order, then `id` order.\nCREATE TABLE IF NOT EXISTS harvest_start_throttle (\nid INTEGER PRIMARY KEY AUTOINCREMENT,\nworkflow_name TEXT NOT NULL,\nthrottle_key TEXT NOT NULL,\nbucket_key TEXT NOT NULL,\nworkflow_id TEXT NOT NULL,\ninput TEXT NOT NULL,\nstart_options TEXT NOT NULL,\ndeferred_at INTEGER NOT NULL,\nexpires_at INTEGER -- NULL = no schedule_to_start\n);": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   },
+   "CREATE INDEX IF NOT EXISTS idx_harvest_start_throttle_bucket\nON harvest_start_throttle (bucket_key, deferred_at, id);": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   },
+   "CREATE INDEX IF NOT EXISTS idx_harvest_start_throttle_id\nON harvest_start_throttle (workflow_name, workflow_id);": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   }
+  }
+ },
  "docs/ledger/autumn-harvest-sqlite/schedule.toml": {
   "active_runs": {
-   "SELECT COUNT(*) FROM harvest_executions WHERE schedule_name = ?1 AND state = 'RUNNING' AND cancel_reason IS NULL AND (deadline_at IS NULL OR deadline_at > ?2)": {
+   "SELECT (SELECT COUNT(*) FROM harvest_executions WHERE (workflow_name = ?1 OR schedule_name = ?1) AND state = 'RUNNING' AND cancel_reason IS NULL AND (deadline_at IS NULL OR deadline_at > ?2)) + (SELECT COUNT(*) FROM harvest_start_throttle WHERE workflow_name = ?1 AND (expires_at IS NULL OR expires_at > ?2))": {
     "backend": "sqlite",
     "literals": [
      {}
@@ -5322,6 +5354,13 @@
     ],
     "types": {}
    },
+   "ALTER TABLE harvest_tasks ADD COLUMN reclaims INTEGER NOT NULL DEFAULT 0": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   },
    "ALTER TABLE harvest_tasks ADD COLUMN schedule_to_close_at INTEGER": {
     "backend": "sqlite",
     "literals": [
@@ -5440,6 +5479,13 @@
     "types": {}
    },
    "CREATE INDEX IF NOT EXISTS idx_harvest_executions_schedule ON harvest_executions (schedule_name, state) WHERE schedule_name IS NOT NULL;": {
+    "backend": "sqlite",
+    "literals": [
+     {}
+    ],
+    "types": {}
+   },
+   "CREATE INDEX IF NOT EXISTS idx_harvest_executions_type_state ON harvest_executions (workflow_name, state);": {
     "backend": "sqlite",
     "literals": [
      {}
@@ -36362,30 +36408,6 @@
     }
    }
   },
-  "db::scrub_callback_pii": {
-   "UPDATE \"harvest_completion_deliveries\" SET \"payload\" = $1 WHERE (\"harvest_completion_deliveries\".\"workflow_exec_id\" = $2)": {
-    "literals": [
-     {}
-    ],
-    "types": {
-     "1": "jsonb",
-     "2": "uuid"
-    }
-   },
-   "UPDATE \"harvest_dead_letters\" SET \"input\" = $1 WHERE ((\"harvest_dead_letters\".\"workflow_exec_id\" = $2) AND (\"harvest_dead_letters\".\"task_type\" = $3))": {
-    "literals": [
-     {
-      "3": "'CALLBACK'"
-     },
-     {}
-    ],
-    "types": {
-     "1": "jsonb",
-     "2": "uuid",
-     "3": "text"
-    }
-   }
-  },
   "db::scrub_cross_shard_child_spec": {
    "SELECT \"harvest_cross_shard_children\".\"child_spec\" FROM \"harvest_cross_shard_children\" WHERE (\"harvest_cross_shard_children\".\"child_exec_id\" = $1) LIMIT $2": {
     "literals": [
@@ -36446,6 +36468,26 @@
      "3": "jsonb",
      "4": "jsonb",
      "6": "uuid"
+    }
+   }
+  },
+  "db::scrub_payload_copies": {
+   "UPDATE \"harvest_completion_deliveries\" SET \"payload\" = $1 WHERE (\"harvest_completion_deliveries\".\"workflow_exec_id\" = $2)": {
+    "literals": [
+     {}
+    ],
+    "types": {
+     "1": "jsonb",
+     "2": "uuid"
+    }
+   },
+   "UPDATE \"harvest_dead_letters\" SET \"input\" = $1 WHERE (\"harvest_dead_letters\".\"workflow_exec_id\" = $2)": {
+    "literals": [
+     {}
+    ],
+    "types": {
+     "1": "jsonb",
+     "2": "uuid"
     }
    }
   }
